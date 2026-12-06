@@ -7,6 +7,7 @@ import torch
 import stable_retro as retro
 import matplotlib.pyplot as plt
 
+from collections import deque
 from tqdm import tqdm
 from gymnasium.wrappers import MaxAndSkipObservation
 from mario.render import FrameViewer
@@ -40,6 +41,9 @@ ACTIONS = {
 }
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
+
+STEPS = 1000000
+WARMUP = 10000 
 
 class Grid: 
 
@@ -185,3 +189,127 @@ class Network:
 
     def load(self, path): 
         self.params = torch.load(path)
+
+def train(): 
+    # Initialise training folder 
+    run_dir = f"runs/{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+    os.makedirs(run_dir)
+
+    # Save configurations
+    config = {
+        "x": 0,
+        "y": 1,
+        "z": 2,
+    }
+    with open(f"{run_dir}/config.json", "w") as f:
+        json.dump(config, f)  
+
+    # Initialise environment
+    env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
+    env = MaxAndSkipObservation(env, skip=4)
+    env.reset()
+    
+    ram = env.unwrapped.get_ram()
+    grid = Grid() 
+
+    initial_info = env.unwrapped.data.lookup_all() 
+    initial_timer = initial_info["time"] 
+    initial_lives = initial_info["lives"] 
+
+    actions = []
+    history = {"loss": []}
+
+    online_network = Network() 
+    target_network = copy.deepcopy(online_network) 
+    buffer = deque(maxlen=100000)
+    epsilon = 1.0 
+
+    for step in tqdm(range(STEPS), desc="Step"): 
+        state = grid.build(ram) 
+        
+        # Select action
+        if random.random() < epsilon: 
+            action_index = random.randrange(len(ACTION_BUTTONS))
+        else:
+            q_values = online_network.forward(state.unsqueeze(0))
+            action_index = torch.argmax(q_values).item()
+        
+        action = ACTION_BUTTONS[action_index]
+        actions.append(action)
+
+        # Simulate game 
+        observation, reward, terminated, truncated, info = env.step(action)
+        ram = env.unwrapped.get_ram()
+        next_state = grid.build(ram)
+
+        timer = info["time"]
+        lives = info["lives"]
+        distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+
+        is_dead = lives < initial_lives
+        is_complete = int(ram[0x001D]) == 3 
+        is_end = terminated or truncated or is_dead or is_complete
+
+        # Save transition  
+        buffer.append((state, action_index, reward, next_state, is_end))
+
+        # Model training
+        if step >= WARMUP: 
+            pass 
+ 
+        # Target network sync 
+         
+        # Epsilon decay 
+
+        # Advance state 
+
+    model = copy.deepcopy(online_network)
+    model.save(f"{run_dir}/model.pth")
+
+    plt.plot(history["loss"], label="loss")
+    plt.title("Loss over Steps")
+    plt.xlabel("Step")
+    plt.ylabel("Loss")
+    plt.savefig(f"{run_dir}/fitness.png") 
+    plt.show() 
+
+    env.close()
+
+def play(): 
+    # Initialise environment
+    env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
+    env = MaxAndSkipObservation(env, skip=4)
+    env.reset()
+
+    model = Network() 
+    model.load("runs/2026-11-24_09-18-42/model.pth")
+
+    # Main loop
+    start_time = time.perf_counter()
+    # fitness, actions = evaluate_model(env, model)
+    fitness, actions = 0, []
+    end_time = time.perf_counter()
+    total_time = end_time - start_time
+
+    print(f"Evaluation complete! Time taken: {total_time:.2f}s")
+    print(f"Fitness: {fitness}")
+
+    env.close() 
+
+    # Replay
+    replay_env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
+    replay_env.reset()  
+
+    viewer = FrameViewer() 
+    for action in actions:
+        for _ in range(4): 
+            observation, reward, terminated, truncated, info = replay_env.step(action) 
+
+            frame = replay_env.render()
+            viewer.show(frame)
+
+    replay_env.close()
+
+if __name__ == "__main__": 
+    train() 
+    # play() 
