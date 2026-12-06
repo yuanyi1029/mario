@@ -41,9 +41,9 @@ ACTIONS = {
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
 
-GENERATIONS = 1
-POPULATION_SIZE = 5
-PARENT_SIZE = 1
+GENERATIONS = 1000
+POPULATION_SIZE = 50
+PARENT_SIZE = 10
 # Probability of mutation for each weight / bias in a child  
 MUTATION_RATE = 0.05 
 # Standard deviation of Gaussian noise applied to mutated weights 
