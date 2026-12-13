@@ -3,6 +3,7 @@ import json
 import time
 import copy 
 import random
+import math
 import torch
 import stable_retro as retro
 import matplotlib.pyplot as plt
@@ -44,8 +45,10 @@ ACTION_NAMES = list(ACTIONS.keys())
 
 STEPS = 1000000
 WARMUP = 10000 
+TARGET_SYNC_STEPS = 10000
 BATCH_SIZE = 32
 LEARNING_RATE = 0.001
+
 GAMMA = 0.99 
 EPSILON_START = 1.0 
 EPSILON_END = 0.05 
@@ -83,7 +86,7 @@ class Grid:
         return int(self.ram[address])
 
     def to_cell(self, level_x, level_y):
-        # Pixel value of the camera's left edge
+        # Pixel value of the camera's left edfge
         camera_left_x = self.read(0x71A) * 256 + self.read(0x71C)
         
         row = (level_y // 16) - 1 
@@ -148,9 +151,9 @@ class Network:
 
     def __init__(self): 
         self.params = {
-            "w1": torch.randn(208, 32), "b1": torch.zeros(32), 
-            "w2": torch.randn(32, 16), "b2": torch.zeros(16), 
-            "w3": torch.randn(16, 12), "b3": torch.zeros(12), 
+            "w1": torch.randn(208, 32) * math.sqrt(2 / 208), "b1": torch.zeros(32), 
+            "w2": torch.randn(32, 16) * math.sqrt(2 / 32), "b2": torch.zeros(16), 
+            "w3": torch.randn(16, 12) * math.sqrt(2 / 16), "b3": torch.zeros(12), 
         }
         self.grads = { 
             "dw1": torch.zeros(208, 32), "db1": torch.zeros(32), 
@@ -203,9 +206,15 @@ def train():
 
     # Save configurations
     config = {
-        "x": 0,
-        "y": 1,
-        "z": 2,
+        "steps": STEPS,
+        "warmup": WARMUP,
+        "target_sync_steps": TARGET_SYNC_STEPS, 
+        "batch_size": BATCH_SIZE,
+        "learning_rate": LEARNING_RATE, 
+        "gamma": GAMMA, 
+        "epsilon_start": EPSILON_START, 
+        "epsilon_end": EPSILON_END, 
+        "epsilon_decay_steps": EPSILON_DECAY_STEPS 
     }
     with open(f"{run_dir}/config.json", "w") as f:
         json.dump(config, f)  
@@ -222,8 +231,7 @@ def train():
     initial_timer = initial_info["time"] 
     initial_lives = initial_info["lives"] 
 
-    actions = []
-    history = {"loss": []}
+    history = {"step": [], "loss": []}
 
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
@@ -241,7 +249,6 @@ def train():
             action_index = torch.argmax(q_values).item()
         
         action = ACTION_BUTTONS[action_index]
-        actions.append(action)
 
         # Simulate game 
         observation, reward, terminated, truncated, info = env.step(action)
@@ -263,48 +270,60 @@ def train():
         if step >= WARMUP: 
             batch = random.sample(buffer, BATCH_SIZE)
 
-            states = [] 
-            action_indexes = []
-            rewards = []
-            next_states = []
-            is_ends = []
+            s_batch = [] 
+            a_batch = []
+            r_batch = []
+            s_prime_batch = []
+            e_batch = []
 
             for transition in batch: 
                 s, a, r, s_prime, e = transition 
-                states.append(s)
-                action_indexes.append(a)
-                rewards.append(r)
-                next_states.append(s_prime)
-                is_ends.append(e)
+                s_batch.append(s)
+                a_batch.append(a)
+                r_batch.append(r)
+                s_prime_batch.append(s_prime)
+                e_batch.append(e)
 
-            states = torch.stack(states)
-            next_states = torch.stack(next_states)
+            s_batch = torch.stack(s_batch)
+            s_prime_batch = torch.stack(s_prime_batch)
 
-            q_values = online_network.forward(states)
-            q_values_next = target_network.forward(next_states)
+            q_values = online_network.forward(s_batch)
+            q_values_next = target_network.forward(s_prime_batch)
 
             y = torch.clone(q_values)
             for i in range(BATCH_SIZE): 
-                y[i, action_indexes[i]] = rewards[i] + (GAMMA * torch.max(q_values_next[i]) if not is_ends[i] else 0)
+                y[i, a_batch[i]] = r_batch[i] + (GAMMA * torch.max(q_values_next[i]) if not e_batch[i] else 0)
 
+            loss = (torch.sum((q_values - y) ** 2)) / BATCH_SIZE
+            history["step"].append(step)
+            history["loss"].append(loss.item())
             online_network.backward(y)
             online_network.update(LEARNING_RATE)
 
         # Target network sync 
+        if step % TARGET_SYNC_STEPS == 0: 
+            target_network = copy.deepcopy(online_network) 
          
         # Epsilon decay 
+        epsilon = max(
+            EPSILON_START - (((EPSILON_START - EPSILON_END) / EPSILON_DECAY_STEPS) * step), 
+            EPSILON_END 
+        )
 
-        # Advance state 
+        # Episode reset  
+        if is_end:
+            env.reset() 
+            ram = env.unwrapped.get_ram()
 
-    # model = copy.deepcopy(online_network)
-    # model.save(f"{run_dir}/model.pth")
+    model = copy.deepcopy(online_network)
+    model.save(f"{run_dir}/model.pth")
 
-    # plt.plot(history["loss"], label="loss")
-    # plt.title("Loss over Steps")
-    # plt.xlabel("Step")
-    # plt.ylabel("Loss")
-    # plt.savefig(f"{run_dir}/fitness.png") 
-    # plt.show() 
+    plt.plot(history["step"], history["loss"])
+    plt.title("Loss over Steps")
+    plt.xlabel("Step")
+    plt.ylabel("Loss")
+    plt.savefig(f"{run_dir}/loss.png") 
+    plt.show() 
 
     env.close()
 
@@ -315,17 +334,53 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-11-24_09-18-42/model.pth")
+    model.load("runs/2026-12-13_15-27-23/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
-    # fitness, actions = evaluate_model(env, model)
-    fitness, actions = 0, []
+
+    ram = env.unwrapped.get_ram() 
+    grid = Grid() 
+
+    initial_info = env.unwrapped.data.lookup_all() 
+    initial_lives = initial_info["lives"] 
+
+    actions = []  
+    counter = 0 
+    total_reward = 0 
+    max_distance = 0
+    is_end = False 
+
+    while not is_end: 
+        state = grid.build(ram) 
+        q_values = model.forward(state.unsqueeze(0))
+        action = ACTION_BUTTONS[torch.argmax(q_values)]
+        actions.append(action) 
+
+        observation, reward, terminated, truncated, info = env.step(action) 
+        ram = env.unwrapped.get_ram() 
+        counter += 1 
+        total_reward += reward 
+
+        lives = info["lives"]
+        distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+
+        is_dead = lives < initial_lives
+        is_complete = int(ram[0x001D]) == 3 
+        is_end = terminated or truncated or is_dead or is_complete
+
+        if distance > max_distance or is_complete: 
+            max_distance = distance
+            counter = 0 
+
+        if counter > 300: 
+            break 
+
     end_time = time.perf_counter()
     total_time = end_time - start_time
 
     print(f"Evaluation complete! Time taken: {total_time:.2f}s")
-    print(f"Fitness: {fitness}")
+    print(f"Reward: {total_reward}")
 
     env.close() 
 
@@ -344,5 +399,5 @@ def play():
     replay_env.close()
 
 if __name__ == "__main__": 
-    train() 
-    # play() 
+    # train() 
+    play() 
