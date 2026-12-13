@@ -44,6 +44,12 @@ ACTION_NAMES = list(ACTIONS.keys())
 
 STEPS = 1000000
 WARMUP = 10000 
+BATCH_SIZE = 32
+LEARNING_RATE = 0.001
+GAMMA = 0.99 
+EPSILON_START = 1.0 
+EPSILON_END = 0.05 
+EPSILON_DECAY_STEPS = 100000
 
 class Grid: 
 
@@ -222,7 +228,7 @@ def train():
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
     buffer = deque(maxlen=100000)
-    epsilon = 1.0 
+    epsilon = EPSILON_START 
 
     for step in tqdm(range(STEPS), desc="Step"): 
         state = grid.build(ram) 
@@ -255,23 +261,50 @@ def train():
 
         # Model training
         if step >= WARMUP: 
-            pass 
- 
+            batch = random.sample(buffer, BATCH_SIZE)
+
+            states = [] 
+            action_indexes = []
+            rewards = []
+            next_states = []
+            is_ends = []
+
+            for transition in batch: 
+                s, a, r, s_prime, e = transition 
+                states.append(s)
+                action_indexes.append(a)
+                rewards.append(r)
+                next_states.append(s_prime)
+                is_ends.append(e)
+
+            states = torch.stack(states)
+            next_states = torch.stack(next_states)
+
+            q_values = online_network.forward(states)
+            q_values_next = target_network.forward(next_states)
+
+            y = torch.clone(q_values)
+            for i in range(BATCH_SIZE): 
+                y[i, action_indexes[i]] = rewards[i] + (GAMMA * torch.max(q_values_next[i]) if not is_ends[i] else 0)
+
+            online_network.backward(y)
+            online_network.update(LEARNING_RATE)
+
         # Target network sync 
          
         # Epsilon decay 
 
         # Advance state 
 
-    model = copy.deepcopy(online_network)
-    model.save(f"{run_dir}/model.pth")
+    # model = copy.deepcopy(online_network)
+    # model.save(f"{run_dir}/model.pth")
 
-    plt.plot(history["loss"], label="loss")
-    plt.title("Loss over Steps")
-    plt.xlabel("Step")
-    plt.ylabel("Loss")
-    plt.savefig(f"{run_dir}/fitness.png") 
-    plt.show() 
+    # plt.plot(history["loss"], label="loss")
+    # plt.title("Loss over Steps")
+    # plt.xlabel("Step")
+    # plt.ylabel("Loss")
+    # plt.savefig(f"{run_dir}/fitness.png") 
+    # plt.show() 
 
     env.close()
 
