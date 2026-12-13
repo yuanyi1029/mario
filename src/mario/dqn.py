@@ -47,12 +47,16 @@ STEPS = 1000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
 BATCH_SIZE = 32
-LEARNING_RATE = 0.001
+LEARNING_RATE = 0.0001
 
 GAMMA = 0.99 
 EPSILON_START = 1.0 
 EPSILON_END = 0.05 
 EPSILON_DECAY_STEPS = 100000
+
+REWARD_DEATH = -5 
+REWARD_COMPLETE = 5 
+REWARD_STEP = -0.01
 
 class Grid: 
 
@@ -175,7 +179,8 @@ class Network:
 
     def backward(self, y): 
         batch_size = self.cache["z3"].shape[0]
-        dz3 = (2 / batch_size) * (self.cache["z3"] - y) # (batch_size, 12)
+        residual = torch.clamp(self.cache["z3"] - y, -1, 1) 
+        dz3 = (2 / batch_size) * (residual)             # (batch_size, 12)
         self.grads["dw3"] = self.cache["a2"].T @ dz3    # (16, 12)
         self.grads["db3"] = torch.sum(dz3, dim=0)       # (12,)
 
@@ -199,6 +204,9 @@ class Network:
     def load(self, path): 
         self.params = torch.load(path)
 
+def calculate_reward(distance, previous_distance, is_dead, is_complete): 
+    return ((distance - previous_distance) / 10) + (REWARD_DEATH if is_dead else 0) + (REWARD_COMPLETE if is_complete else 0) + REWARD_STEP
+
 def train(): 
     # Initialise training folder 
     run_dir = f"runs/{time.strftime('%Y-%m-%d_%H-%M-%S')}"
@@ -214,7 +222,10 @@ def train():
         "gamma": GAMMA, 
         "epsilon_start": EPSILON_START, 
         "epsilon_end": EPSILON_END, 
-        "epsilon_decay_steps": EPSILON_DECAY_STEPS 
+        "epsilon_decay_steps": EPSILON_DECAY_STEPS, 
+        "reward_death": REWARD_DEATH, 
+        "reward_complete": REWARD_COMPLETE, 
+        "reward_step": REWARD_STEP, 
     }
     with open(f"{run_dir}/config.json", "w") as f:
         json.dump(config, f)  
@@ -227,16 +238,13 @@ def train():
     ram = env.unwrapped.get_ram()
     grid = Grid() 
 
-    initial_info = env.unwrapped.data.lookup_all() 
-    initial_timer = initial_info["time"] 
-    initial_lives = initial_info["lives"] 
-
     history = {"step": [], "loss": []}
 
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
     buffer = deque(maxlen=100000)
     epsilon = EPSILON_START 
+    previous_distance = 0
 
     for step in tqdm(range(STEPS), desc="Step"): 
         state = grid.build(ram) 
@@ -255,13 +263,14 @@ def train():
         ram = env.unwrapped.get_ram()
         next_state = grid.build(ram)
 
-        timer = info["time"]
-        lives = info["lives"]
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
 
-        is_dead = lives < initial_lives
+        is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete
+
+        reward = calculate_reward(distance, previous_distance, is_dead, is_complete) 
+        previous_distance = distance
 
         # Save transition  
         buffer.append((state, action_index, reward, next_state, is_end))
@@ -314,6 +323,7 @@ def train():
         if is_end:
             env.reset() 
             ram = env.unwrapped.get_ram()
+            previous_distance = 0 
 
     model = copy.deepcopy(online_network)
     model.save(f"{run_dir}/model.pth")
@@ -334,7 +344,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-13_15-27-23/model.pth")
+    model.load("runs/2026-12-13_21-48-38/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
@@ -342,12 +352,8 @@ def play():
     ram = env.unwrapped.get_ram() 
     grid = Grid() 
 
-    initial_info = env.unwrapped.data.lookup_all() 
-    initial_lives = initial_info["lives"] 
-
     actions = []  
     counter = 0 
-    total_reward = 0 
     max_distance = 0
     is_end = False 
 
@@ -360,12 +366,10 @@ def play():
         observation, reward, terminated, truncated, info = env.step(action) 
         ram = env.unwrapped.get_ram() 
         counter += 1 
-        total_reward += reward 
 
-        lives = info["lives"]
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
 
-        is_dead = lives < initial_lives
+        is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete
 
@@ -380,7 +384,7 @@ def play():
     total_time = end_time - start_time
 
     print(f"Evaluation complete! Time taken: {total_time:.2f}s")
-    print(f"Reward: {total_reward}")
+    print(f"Distance: {max_distance}")
 
     env.close() 
 
