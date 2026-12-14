@@ -238,12 +238,14 @@ def train():
     ram = env.unwrapped.get_ram()
     grid = Grid() 
 
-    history = {"step": [], "loss": []}
+    history = {"step": [], "reward": []}
 
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
     buffer = deque(maxlen=100000)
     epsilon = EPSILON_START 
+    
+    total_reward = 0
     max_distance = 0
 
     for step in tqdm(range(STEPS), desc="Step"): 
@@ -270,6 +272,7 @@ def train():
         is_end = terminated or truncated or is_dead or is_complete
 
         reward = calculate_reward(distance, max_distance, is_dead, is_complete) 
+        total_reward += reward
         max_distance = max(max_distance, distance)
 
         # Save transition  
@@ -303,9 +306,7 @@ def train():
             for i in range(BATCH_SIZE): 
                 y[i, a_batch[i]] = r_batch[i] + (GAMMA * torch.max(q_values_next[i]) if not e_batch[i] else 0)
 
-            loss = (torch.sum((q_values - y) ** 2)) / BATCH_SIZE
-            history["step"].append(step)
-            history["loss"].append(loss.item())
+            # loss = (torch.sum((q_values - y) ** 2)) / BATCH_SIZE
             online_network.backward(y)
             online_network.update(LEARNING_RATE)
 
@@ -321,18 +322,23 @@ def train():
 
         # Episode reset  
         if is_end:
+            history["step"].append(step)
+            history["reward"].append(total_reward)
+        
             env.reset() 
             ram = env.unwrapped.get_ram()
-            max_distance = 0 
+            total_reward, max_distance = 0, 0
 
     model = copy.deepcopy(online_network)
     model.save(f"{run_dir}/model.pth")
 
-    plt.plot(history["step"], history["loss"])
-    plt.title("Loss over Steps")
+    plt.plot(history["step"], history["reward"], label="reward")
+    plt.axvline(WARMUP, color="grey", ls="--", label="training starts")
+    plt.title("Reward over Steps")
     plt.xlabel("Step")
-    plt.ylabel("Loss")
-    plt.savefig(f"{run_dir}/loss.png") 
+    plt.ylabel("Reward")
+    plt.legend()
+    plt.savefig(f"{run_dir}/reward.png") 
     plt.show() 
 
     env.close()
@@ -403,5 +409,5 @@ def play():
     replay_env.close()
 
 if __name__ == "__main__": 
-    # train() 
-    play() 
+    train() 
+    # play() 
