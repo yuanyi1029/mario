@@ -204,8 +204,8 @@ class Network:
     def load(self, path): 
         self.params = torch.load(path)
 
-def calculate_reward(distance, previous_distance, is_dead, is_complete): 
-    return ((distance - previous_distance) / 10) + (REWARD_DEATH if is_dead else 0) + (REWARD_COMPLETE if is_complete else 0) + REWARD_STEP
+def calculate_reward(distance, max_distance, is_dead, is_complete): 
+    return (max(0, distance - max_distance) / 10) + (REWARD_DEATH if is_dead else 0) + (REWARD_COMPLETE if is_complete else 0) + REWARD_STEP
 
 def train(): 
     # Initialise training folder 
@@ -244,7 +244,7 @@ def train():
     target_network = copy.deepcopy(online_network) 
     buffer = deque(maxlen=100000)
     epsilon = EPSILON_START 
-    previous_distance = 0
+    max_distance = 0
 
     for step in tqdm(range(STEPS), desc="Step"): 
         state = grid.build(ram) 
@@ -269,8 +269,8 @@ def train():
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete
 
-        reward = calculate_reward(distance, previous_distance, is_dead, is_complete) 
-        previous_distance = distance
+        reward = calculate_reward(distance, max_distance, is_dead, is_complete) 
+        max_distance = max(max_distance, distance)
 
         # Save transition  
         buffer.append((state, action_index, reward, next_state, is_end))
@@ -323,7 +323,7 @@ def train():
         if is_end:
             env.reset() 
             ram = env.unwrapped.get_ram()
-            previous_distance = 0 
+            max_distance = 0 
 
     model = copy.deepcopy(online_network)
     model.save(f"{run_dir}/model.pth")
@@ -344,7 +344,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-13_21-48-38/model.pth")
+    model.load("runs/2026-12-14_21-17-13/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
