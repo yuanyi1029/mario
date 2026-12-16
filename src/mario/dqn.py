@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 
 from collections import deque
 from tqdm import tqdm
-from gymnasium.wrappers import MaxAndSkipObservation
+from gymnasium.wrappers import MaxAndSkipObservation, FrameStackObservation
 from mario.render import FrameViewer
 
 GAME = "SuperMarioBros-Nes-v0"
@@ -151,28 +151,47 @@ class Grid:
 
         return (level_x, level_y, screen_x)
 
+class FrameStack: 
+
+    STACK_SIZE = 4 
+
+    def __init__(self): 
+        self.frames = deque(maxlen=FrameStack.STACK_SIZE)
+
+    def push(self, frame): 
+        self.frames.append(frame)
+
+        while len(self.frames) < FrameStack.STACK_SIZE: 
+            self.frames.append(frame)
+
+    def reset(self): 
+        self.frames.clear()
+
+    def build(self): 
+        return torch.stack(list(self.frames)) 
+
 class Network: 
 
     def __init__(self): 
         self.params = {
-            "w1": torch.randn(208, 32) * math.sqrt(2 / 208), "b1": torch.zeros(32), 
-            "w2": torch.randn(32, 16) * math.sqrt(2 / 32), "b2": torch.zeros(16), 
-            "w3": torch.randn(16, 12) * math.sqrt(2 / 16), "b3": torch.zeros(12), 
+            "w1": torch.randn(832, 256) * math.sqrt(2 / 832), "b1": torch.zeros(256), 
+            "w2": torch.randn(256, 128) * math.sqrt(2 / 256), "b2": torch.zeros(128), 
+            "w3": torch.randn(128, 12) * math.sqrt(2 / 128), "b3": torch.zeros(12), 
         }
         self.grads = { 
-            "dw1": torch.zeros(208, 32), "db1": torch.zeros(32), 
-            "dw2": torch.zeros(32, 16), "db2": torch.zeros(16), 
-            "dw3": torch.zeros(16, 12), "db3": torch.zeros(12), 
+            "dw1": torch.zeros(832, 256), "db1": torch.zeros(256), 
+            "dw2": torch.zeros(256, 128), "db2": torch.zeros(128), 
+            "dw3": torch.zeros(128, 12), "db3": torch.zeros(12), 
         }
         self.cache = {}
 
     def forward(self, x):
-        x = x.flatten(start_dim=1)                      # (batch_size, 208)
-        z1 = x @ self.params["w1"] + self.params["b1"]  # (batch_size, 32)
-        a1 = torch.relu(z1)                             # (batch_size, 32)
-        z2 = a1 @ self.params["w2"] + self.params["b2"] # (batch_size, 16)
-        a2 = torch.relu(z2)                             # (batch_size, 16)
-        z3 = a2 @ self.params["w3"] + self.params["b3"] # (batch_size, 12)
+        x = x.flatten(start_dim=1)                          # (batch_size, 832)
+        z1 = x @ self.params["w1"] + self.params["b1"]      # (batch_size, 256)
+        a1 = torch.relu(z1)                                 # (batch_size, 256)
+        z2 = a1 @ self.params["w2"] + self.params["b2"]     # (batch_size, 128)
+        a2 = torch.relu(z2)                                 # (batch_size, 128)
+        z3 = a2 @ self.params["w3"] + self.params["b3"]     # (batch_size, 12)
         
         self.cache = {"x": x, "z1": z1, "a1": a1, "z2": z2, "a2": a2, "z3": z3}
         return z3 
@@ -180,19 +199,19 @@ class Network:
     def backward(self, y): 
         batch_size = self.cache["z3"].shape[0]
         residual = torch.clamp(self.cache["z3"] - y, -1, 1) 
-        dz3 = (2 / batch_size) * (residual)             # (batch_size, 12)
-        self.grads["dw3"] = self.cache["a2"].T @ dz3    # (16, 12)
-        self.grads["db3"] = torch.sum(dz3, dim=0)       # (12,)
+        dz3 = (2 / batch_size) * (residual)                 # (batch_size, 12)
+        self.grads["dw3"] = self.cache["a2"].T @ dz3        # (128, 12)
+        self.grads["db3"] = torch.sum(dz3, dim=0)           # (12,)
 
-        da2 = dz3 @ self.params["w3"].T                 # (batch_size, 16)
-        dz2 = da2 * (self.cache["z2"] > 0).float()      # (batch_size, 16)
-        self.grads["dw2"] = self.cache["a1"].T @ dz2    # (32, 16)
-        self.grads["db2"] = torch.sum(dz2, dim=0)       # (16,)
+        da2 = dz3 @ self.params["w3"].T                     # (batch_size, 128)
+        dz2 = da2 * (self.cache["z2"] > 0).float()          # (batch_size, 128)
+        self.grads["dw2"] = self.cache["a1"].T @ dz2        # (256, 128)
+        self.grads["db2"] = torch.sum(dz2, dim=0)           # (128,)
 
-        da1 = dz2 @ self.params["w2"].T                 # (batch_size, 32)
-        dz1 = da1 * (self.cache["z1"] > 0).float()      # (batch_size, 32)
-        self.grads["dw1"] = self.cache["x"].T @ dz1     # (208, 32)
-        self.grads["db1"] = torch.sum(dz1, dim=0)       # (32,)
+        da1 = dz2 @ self.params["w2"].T                     # (batch_size, 256)
+        dz1 = da1 * (self.cache["z1"] > 0).float()          # (batch_size, 256)
+        self.grads["dw1"] = self.cache["x"].T @ dz1         # (832, 256)
+        self.grads["db1"] = torch.sum(dz1, dim=0)           # (256,)
 
     def update(self, lr):        
         for name in self.params.keys(): 
@@ -205,7 +224,12 @@ class Network:
         self.params = torch.load(path)
 
 def calculate_reward(distance, max_distance, is_dead, is_complete): 
-    return (max(0, distance - max_distance) / 10) + (REWARD_DEATH if is_dead else 0) + (REWARD_COMPLETE if is_complete else 0) + REWARD_STEP
+    return (
+        (max(0, distance - max_distance) / 10) + 
+        (REWARD_DEATH if is_dead else 0) + 
+        (REWARD_COMPLETE if is_complete else 0) + 
+        REWARD_STEP
+    )
 
 def train(): 
     # Initialise training folder 
@@ -234,24 +258,30 @@ def train():
     env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
     env = MaxAndSkipObservation(env, skip=4)
     env.reset()
-    
+
     ram = env.unwrapped.get_ram()
     grid = Grid() 
+    frames = FrameStack() 
+    frames.push(grid.build(ram))
 
-    history = {"step": [], "reward": []}
-
+    # Initialise networks 
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
     buffer = deque(maxlen=100000)
     epsilon = EPSILON_START 
+    epsilon_decay = (EPSILON_START - EPSILON_END) / EPSILON_DECAY_STEPS
     
+    history = {"step": [], "reward": []}
+    counter = 0
     total_reward = 0
     max_distance = 0
+    best_distance = 0 
+    best_model = None 
 
     for step in tqdm(range(STEPS), desc="Step"): 
-        state = grid.build(ram) 
-        
         # Select action
+        state = frames.build()
+        
         if random.random() < epsilon: 
             action_index = random.randrange(len(ACTION_BUTTONS))
         else:
@@ -263,39 +293,29 @@ def train():
         # Simulate game 
         observation, reward, terminated, truncated, info = env.step(action)
         ram = env.unwrapped.get_ram()
-        next_state = grid.build(ram)
+        frames.push(grid.build(ram))
+        next_state = frames.build()
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
-
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete
 
         reward = calculate_reward(distance, max_distance, is_dead, is_complete) 
         total_reward += reward
-        max_distance = max(max_distance, distance)
+        if distance > max_distance:
+            max_distance = distance
+            counter = 0
+        else:
+            counter += 1
 
         # Save transition  
         buffer.append((state, action_index, reward, next_state, is_end))
 
         # Model training
         if step >= WARMUP: 
-            batch = random.sample(buffer, BATCH_SIZE)
-
-            s_batch = [] 
-            a_batch = []
-            r_batch = []
-            s_prime_batch = []
-            e_batch = []
-
-            for transition in batch: 
-                s, a, r, s_prime, e = transition 
-                s_batch.append(s)
-                a_batch.append(a)
-                r_batch.append(r)
-                s_prime_batch.append(s_prime)
-                e_batch.append(e)
-
+            s_batch, a_batch, r_batch, s_prime_batch, e_batch = zip(*random.sample(buffer, BATCH_SIZE))
+        
             s_batch = torch.stack(s_batch)
             s_prime_batch = torch.stack(s_prime_batch)
 
@@ -316,20 +336,26 @@ def train():
          
         # Epsilon decay 
         epsilon = max(
-            EPSILON_START - (((EPSILON_START - EPSILON_END) / EPSILON_DECAY_STEPS) * step), 
+            EPSILON_START - (epsilon_decay * step), 
             EPSILON_END 
         )
 
         # Episode reset  
-        if is_end:
+        if is_end or counter > 300:
             history["step"].append(step)
             history["reward"].append(total_reward)
+
+            if max_distance > best_distance: 
+                best_distance = max_distance
+                best_model = copy.deepcopy(online_network)
         
             env.reset() 
             ram = env.unwrapped.get_ram()
-            total_reward, max_distance = 0, 0
+            frames.reset() 
+            frames.push(grid.build(ram))
+            counter, total_reward, max_distance = 0, 0, 0
 
-    model = copy.deepcopy(online_network)
+    model = copy.deepcopy(best_model)
     model.save(f"{run_dir}/model.pth")
 
     plt.plot(history["step"], history["reward"], label="reward")
@@ -350,13 +376,15 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-14_21-17-13/model.pth")
+    model.load("runs/2026-12-15_22-22-56/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
 
     ram = env.unwrapped.get_ram() 
     grid = Grid() 
+    frames = FrameStack()
+    frames.push(grid.build(ram))
 
     actions = []  
     counter = 0 
@@ -364,13 +392,14 @@ def play():
     is_end = False 
 
     while not is_end: 
-        state = grid.build(ram) 
+        state = frames.build()
         q_values = model.forward(state.unsqueeze(0))
         action = ACTION_BUTTONS[torch.argmax(q_values)]
         actions.append(action) 
 
         observation, reward, terminated, truncated, info = env.step(action) 
         ram = env.unwrapped.get_ram() 
+        frames.push(grid.build(ram))
         counter += 1 
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
