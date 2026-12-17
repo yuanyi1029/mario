@@ -26,27 +26,36 @@ LEVEL = "Level1-1"
 # ['B', None, 'SELECT', 'START', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'A']
 # Actions copied from COMPLEX_MOVEMENT in gym-super-mario-bros
 # https://github.com/Kautenja/gym-super-mario-bros
+# ACTIONS = {
+#     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
+#     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
+#     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
+#     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
+#     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
+#     "JUMP":                 [0, 0, 0, 0, 0, 0, 0, 0, 1],
+#     "LEFT":                 [0, 0, 0, 0, 0, 0, 1, 0, 0],
+#     "LEFT_JUMP":            [0, 0, 0, 0, 0, 0, 1, 0, 1],
+#     "LEFT_SPRINT":          [1, 0, 0, 0, 0, 0, 1, 0, 0],
+#     "LEFT_JUMP_SPRINT":     [1, 0, 0, 0, 0, 0, 1, 0, 1],
+#     "DOWN":                 [0, 0, 0, 0, 0, 1, 0, 0, 0],
+#     "UP":                   [0, 0, 0, 0, 1, 0, 0, 0, 0],
+# }
 ACTIONS = {
     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
-    "JUMP":                 [0, 0, 0, 0, 0, 0, 0, 0, 1],
-    "LEFT":                 [0, 0, 0, 0, 0, 0, 1, 0, 0],
-    "LEFT_JUMP":            [0, 0, 0, 0, 0, 0, 1, 0, 1],
-    "LEFT_SPRINT":          [1, 0, 0, 0, 0, 0, 1, 0, 0],
-    "LEFT_JUMP_SPRINT":     [1, 0, 0, 0, 0, 0, 1, 0, 1],
-    "DOWN":                 [0, 0, 0, 0, 0, 1, 0, 0, 0],
-    "UP":                   [0, 0, 0, 0, 1, 0, 0, 0, 0],
 }
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
 
-STEPS = 1000000
+STEPS = 3000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
+EVAL_STEPS = 10000
 BATCH_SIZE = 32
+BUFFER_SIZE = 200000
 LEARNING_RATE = 0.0001
 
 GAMMA = 0.99 
@@ -57,6 +66,8 @@ EPSILON_DECAY_STEPS = 100000
 REWARD_DEATH = -5 
 REWARD_COMPLETE = 5 
 REWARD_STEP = -0.01
+
+PLOT_WINDOW = 100
 
 class Grid: 
 
@@ -176,12 +187,12 @@ class Network:
         self.params = {
             "w1": torch.randn(832, 256) * math.sqrt(2 / 832), "b1": torch.zeros(256), 
             "w2": torch.randn(256, 128) * math.sqrt(2 / 256), "b2": torch.zeros(128), 
-            "w3": torch.randn(128, 12) * math.sqrt(2 / 128), "b3": torch.zeros(12), 
+            "w3": torch.randn(128, len(ACTIONS)) * math.sqrt(2 / 128), "b3": torch.zeros(len(ACTIONS)), 
         }
         self.grads = { 
             "dw1": torch.zeros(832, 256), "db1": torch.zeros(256), 
             "dw2": torch.zeros(256, 128), "db2": torch.zeros(128), 
-            "dw3": torch.zeros(128, 12), "db3": torch.zeros(12), 
+            "dw3": torch.zeros(128, len(ACTIONS)), "db3": torch.zeros(len(ACTIONS)), 
         }
         self.cache = {}
 
@@ -191,7 +202,7 @@ class Network:
         a1 = torch.relu(z1)                                 # (batch_size, 256)
         z2 = a1 @ self.params["w2"] + self.params["b2"]     # (batch_size, 128)
         a2 = torch.relu(z2)                                 # (batch_size, 128)
-        z3 = a2 @ self.params["w3"] + self.params["b3"]     # (batch_size, 12)
+        z3 = a2 @ self.params["w3"] + self.params["b3"]     # (batch_size, action_size)
         
         self.cache = {"x": x, "z1": z1, "a1": a1, "z2": z2, "a2": a2, "z3": z3}
         return z3 
@@ -199,9 +210,9 @@ class Network:
     def backward(self, y): 
         batch_size = self.cache["z3"].shape[0]
         residual = torch.clamp(self.cache["z3"] - y, -1, 1) 
-        dz3 = (2 / batch_size) * (residual)                 # (batch_size, 12)
-        self.grads["dw3"] = self.cache["a2"].T @ dz3        # (128, 12)
-        self.grads["db3"] = torch.sum(dz3, dim=0)           # (12,)
+        dz3 = (2 / batch_size) * (residual)                 # (batch_size, action_size)
+        self.grads["dw3"] = self.cache["a2"].T @ dz3        # (128, action_size)
+        self.grads["db3"] = torch.sum(dz3, dim=0)           # (action_size,)
 
         da2 = dz3 @ self.params["w3"].T                     # (batch_size, 128)
         dz2 = da2 * (self.cache["z2"] > 0).float()          # (batch_size, 128)
@@ -223,6 +234,43 @@ class Network:
     def load(self, path): 
         self.params = torch.load(path)
 
+def evaluate_model(env, model):
+    env.reset() 
+
+    ram = env.unwrapped.get_ram()
+    grid = Grid() 
+    frames = FrameStack() 
+    frames.push(grid.build(ram)) 
+    
+    counter = 0 
+    max_distance = 0 
+    is_end = False
+    
+    while not is_end:
+        state = frames.build() 
+        q_values = model.forward(state.unsqueeze(0))
+        action_index = torch.argmax(q_values).item() 
+        action = ACTION_BUTTONS[action_index]
+
+        observation, reward, terminated, truncated, info = env.step(action)
+        ram = env.unwrapped.get_ram()
+        frames.push(grid.build(ram))
+        counter += 1 
+
+        distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+        is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
+        is_complete = int(ram[0x001D]) == 3 
+        is_end = terminated or truncated or is_dead or is_complete
+
+        if distance > max_distance:  
+            max_distance = distance 
+            counter = 0  
+        
+        if counter > 300: 
+            break 
+
+    return max_distance
+
 def calculate_reward(distance, max_distance, is_dead, is_complete): 
     return (
         (max(0, distance - max_distance) / 10) + 
@@ -241,7 +289,9 @@ def train():
         "steps": STEPS,
         "warmup": WARMUP,
         "target_sync_steps": TARGET_SYNC_STEPS, 
+        "eval_steps": EVAL_STEPS, 
         "batch_size": BATCH_SIZE,
+        "buffer_size": BUFFER_SIZE, 
         "learning_rate": LEARNING_RATE, 
         "gamma": GAMMA, 
         "epsilon_start": EPSILON_START, 
@@ -267,7 +317,7 @@ def train():
     # Initialise networks 
     online_network = Network() 
     target_network = copy.deepcopy(online_network) 
-    buffer = deque(maxlen=100000)
+    buffer = deque(maxlen=BUFFER_SIZE)
     epsilon = EPSILON_START 
     epsilon_decay = (EPSILON_START - EPSILON_END) / EPSILON_DECAY_STEPS
     
@@ -277,6 +327,7 @@ def train():
     max_distance = 0
     best_distance = 0 
     best_model = None 
+    should_evaluate = False
 
     for step in tqdm(range(STEPS), desc="Step"): 
         # Select action
@@ -297,6 +348,7 @@ def train():
         next_state = frames.build()
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete
@@ -319,12 +371,14 @@ def train():
             s_batch = torch.stack(s_batch)
             s_prime_batch = torch.stack(s_prime_batch)
 
+            next_q_values_online = online_network.forward(s_prime_batch)
+            next_actions = torch.argmax(next_q_values_online, dim=1)
+            next_q_values_target = target_network.forward(s_prime_batch)
             q_values = online_network.forward(s_batch)
-            q_values_next = target_network.forward(s_prime_batch)
 
             y = torch.clone(q_values)
             for i in range(BATCH_SIZE): 
-                y[i, a_batch[i]] = r_batch[i] + (GAMMA * torch.max(q_values_next[i]) if not e_batch[i] else 0)
+                y[i, a_batch[i]] = r_batch[i] + (GAMMA * next_q_values_target[i, next_actions[i]] if not e_batch[i] else 0)
 
             # loss = (torch.sum((q_values - y) ** 2)) / BATCH_SIZE
             online_network.backward(y)
@@ -340,25 +394,41 @@ def train():
             EPSILON_END 
         )
 
+        # Evaluation due 
+        if step >= WARMUP and step % EVAL_STEPS == 0: 
+            should_evaluate = True 
+
         # Episode reset  
         if is_end or counter > 300:
             history["step"].append(step)
             history["reward"].append(total_reward)
 
-            if max_distance > best_distance: 
-                best_distance = max_distance
-                best_model = copy.deepcopy(online_network)
-        
+            if should_evaluate: 
+                eval_distance = evaluate_model(env, online_network) 
+                if eval_distance > best_distance: 
+                    best_distance = eval_distance  
+                    best_model = copy.deepcopy(online_network) 
+                should_evaluate = False
+
             env.reset() 
             ram = env.unwrapped.get_ram()
             frames.reset() 
             frames.push(grid.build(ram))
-            counter, total_reward, max_distance = 0, 0, 0
+            counter = 0 
+            total_reward = 0 
+            max_distance = 0
 
     model = copy.deepcopy(best_model)
     model.save(f"{run_dir}/model.pth")
 
-    plt.plot(history["step"], history["reward"], label="reward")
+    rewards = history["reward"]
+    average = []
+    for end in range(PLOT_WINDOW, len(rewards) + 1): 
+        episodes = rewards[end - PLOT_WINDOW : end]
+        average.append(sum(episodes) / PLOT_WINDOW)
+        
+    plt.plot(history["step"], rewards, alpha=0.3, label="reward")
+    plt.plot(history["step"][PLOT_WINDOW - 1:], average, label="average reward")
     plt.axvline(WARMUP, color="grey", ls="--", label="training starts")
     plt.title("Reward over Steps")
     plt.xlabel("Step")
@@ -376,7 +446,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-15_22-22-56/model.pth")
+    model.load("runs/2026-12-17_06-22-35/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
@@ -438,5 +508,5 @@ def play():
     replay_env.close()
 
 if __name__ == "__main__": 
-    train() 
-    # play() 
+    # train() 
+    play() 
