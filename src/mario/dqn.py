@@ -53,10 +53,15 @@ ACTION_NAMES = list(ACTIONS.keys())
 STEPS = 3000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
-EVAL_STEPS = 10000
+EVAL_STEPS = 50000
+EVAL_EPISODES = 10 
 BATCH_SIZE = 32
 BUFFER_SIZE = 200000
+
 LEARNING_RATE = 0.0001
+ADAM_BETA1 = 0.9 
+ADAM_BETA2 = 0.999 
+ADAM_EPSILON = 1e-8
 
 GAMMA = 0.99 
 EPSILON_START = 1.0 
@@ -196,6 +201,18 @@ class Network:
         }
         self.cache = {}
 
+        self.m = { 
+            "mw1": torch.zeros(832, 256), "mb1": torch.zeros(256), 
+            "mw2": torch.zeros(256, 128), "mb2": torch.zeros(128), 
+            "mw3": torch.zeros(128, len(ACTIONS)), "mb3": torch.zeros(len(ACTIONS)), 
+        }
+        self.v = { 
+            "vw1": torch.zeros(832, 256), "vb1": torch.zeros(256), 
+            "vw2": torch.zeros(256, 128), "vb2": torch.zeros(128), 
+            "vw3": torch.zeros(128, len(ACTIONS)), "vb3": torch.zeros(len(ACTIONS)), 
+        }
+        self.t = 0 
+
     def forward(self, x):
         x = x.flatten(start_dim=1)                          # (batch_size, 832)
         z1 = x @ self.params["w1"] + self.params["b1"]      # (batch_size, 256)
@@ -225,9 +242,17 @@ class Network:
         self.grads["db1"] = torch.sum(dz1, dim=0)           # (256,)
 
     def update(self, lr):        
-        for name in self.params.keys(): 
-            self.params[name] -= lr * self.grads[f"d{name}"]
+        self.t += 1 
 
+        for name in self.params.keys(): 
+            grad = self.grads[f"d{name}"]
+            self.m[f"m{name}"] = (ADAM_BETA1 * self.m[f"m{name}"]) + ((1 - ADAM_BETA1) * grad)
+            self.v[f"v{name}"] = (ADAM_BETA2 * self.v[f"v{name}"]) + ((1 - ADAM_BETA2) * (grad ** 2))
+            m_hat = self.m[f"m{name}"] / (1 - (ADAM_BETA1 ** self.t))
+            v_hat = self.v[f"v{name}"] / (1 - (ADAM_BETA2 ** self.t))
+
+            self.params[name] -= lr * (m_hat / (torch.sqrt(v_hat) + ADAM_EPSILON)) 
+            
     def save(self, path):
         torch.save(self.params, path)
 
@@ -235,41 +260,47 @@ class Network:
         self.params = torch.load(path)
 
 def evaluate_model(env, model):
-    env.reset() 
-
-    ram = env.unwrapped.get_ram()
     grid = Grid() 
-    frames = FrameStack() 
-    frames.push(grid.build(ram)) 
-    
-    counter = 0 
-    max_distance = 0 
-    is_end = False
-    
-    while not is_end:
-        state = frames.build() 
-        q_values = model.forward(state.unsqueeze(0))
-        action_index = torch.argmax(q_values).item() 
-        action = ACTION_BUTTONS[action_index]
+    total_distance = 0 
 
-        observation, reward, terminated, truncated, info = env.step(action)
+    for _ in range(EVAL_EPISODES): 
+        env.reset() 
         ram = env.unwrapped.get_ram()
-        frames.push(grid.build(ram))
-        counter += 1 
+        frames = FrameStack() 
+        frames.push(grid.build(ram)) 
 
-        distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
-        is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
-        is_complete = int(ram[0x001D]) == 3 
-        is_end = terminated or truncated or is_dead or is_complete
+        counter = 0 
+        max_distance = 0 
+        is_end = False
 
-        if distance > max_distance:  
-            max_distance = distance 
-            counter = 0  
-        
-        if counter > 300: 
-            break 
+        while not is_end:
+            state = frames.build()
+            
+            if random.random() < EPSILON_END: 
+                action_index = random.randrange(len(ACTION_BUTTONS))
+            else:
+                q_values = model.forward(state.unsqueeze(0))
+                action_index = torch.argmax(q_values).item()
+            
+            action = ACTION_BUTTONS[action_index]
 
-    return max_distance
+            observation, reward, terminated, truncated, info = env.step(action)
+            ram = env.unwrapped.get_ram()
+            frames.push(grid.build(ram))
+
+            distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+            counter = 0 if distance > max_distance else counter + 1 
+
+            is_stalled = counter > 300 
+            is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
+            is_complete = int(ram[0x001D]) == 3 
+            is_end = terminated or truncated or is_dead or is_complete or is_stalled
+
+            max_distance = max(max_distance, distance)
+
+        total_distance += max_distance
+
+    return total_distance / EVAL_EPISODES 
 
 def calculate_reward(distance, max_distance, is_dead, is_complete): 
     return (
@@ -290,9 +321,13 @@ def train():
         "warmup": WARMUP,
         "target_sync_steps": TARGET_SYNC_STEPS, 
         "eval_steps": EVAL_STEPS, 
+        "eval_episodes": EVAL_EPISODES, 
         "batch_size": BATCH_SIZE,
         "buffer_size": BUFFER_SIZE, 
         "learning_rate": LEARNING_RATE, 
+        "adam_beta1": 0.9,
+        "adam_beta2": 0.999,
+        "adam_epsilon": 1e-8,
         "gamma": GAMMA, 
         "epsilon_start": EPSILON_START, 
         "epsilon_end": EPSILON_END, 
@@ -348,18 +383,17 @@ def train():
         next_state = frames.build()
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+        counter = 0 if distance > max_distance else counter + 1  
 
+        is_stalled = counter > 300 
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
-        is_end = terminated or truncated or is_dead or is_complete
+        is_end = terminated or truncated or is_dead or is_complete or is_stalled
 
-        reward = calculate_reward(distance, max_distance, is_dead, is_complete) 
+        reward = calculate_reward(distance, max_distance, is_dead or is_stalled, is_complete) 
         total_reward += reward
-        if distance > max_distance:
-            max_distance = distance
-            counter = 0
-        else:
-            counter += 1
+
+        max_distance = max(max_distance, distance)
 
         # Save transition  
         buffer.append((state, action_index, reward, next_state, is_end))
@@ -399,7 +433,7 @@ def train():
             should_evaluate = True 
 
         # Episode reset  
-        if is_end or counter > 300:
+        if is_end:
             history["step"].append(step)
             history["reward"].append(total_reward)
 
@@ -446,7 +480,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-17_06-22-35/model.pth")
+    model.load("runs/2026-12-19_08-21-58/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
@@ -470,20 +504,15 @@ def play():
         observation, reward, terminated, truncated, info = env.step(action) 
         ram = env.unwrapped.get_ram() 
         frames.push(grid.build(ram))
-        counter += 1 
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
+        counter = 0 if distance > max_distance else counter + 1 
+        max_distance = max(max_distance, distance)
 
+        is_stalled = counter > 300
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
-        is_end = terminated or truncated or is_dead or is_complete
-
-        if distance > max_distance or is_complete: 
-            max_distance = distance
-            counter = 0 
-
-        if counter > 300: 
-            break 
+        is_end = terminated or truncated or is_dead or is_complete or is_stalled
 
     end_time = time.perf_counter()
     total_time = end_time - start_time
