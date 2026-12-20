@@ -50,7 +50,7 @@ ACTIONS = {
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
 
-STEPS = 3000000
+STEPS = 1000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
 EVAL_STEPS = 50000
@@ -69,7 +69,7 @@ EPSILON_END = 0.05
 EPSILON_DECAY_STEPS = 100000
 
 REWARD_DEATH = -5 
-REWARD_COMPLETE = 5 
+REWARD_COMPLETE = 50
 REWARD_STEP = -0.01
 
 PLOT_WINDOW = 100
@@ -188,33 +188,36 @@ class FrameStack:
 
 class Network: 
 
+    INPUT_SIZE = (FrameStack.STACK_SIZE * Grid.ROWS * Grid.COLS) + len(ACTION_BUTTONS[0])
+    OUTPUT_SIZE = len(ACTIONS)
+
     def __init__(self): 
         self.params = {
-            "w1": torch.randn(832, 256) * math.sqrt(2 / 832), "b1": torch.zeros(256), 
+            "w1": torch.randn(Network.INPUT_SIZE, 256) * math.sqrt(2 / Network.INPUT_SIZE), "b1": torch.zeros(256), 
             "w2": torch.randn(256, 128) * math.sqrt(2 / 256), "b2": torch.zeros(128), 
-            "w3": torch.randn(128, len(ACTIONS)) * math.sqrt(2 / 128), "b3": torch.zeros(len(ACTIONS)), 
+            "w3": torch.randn(128, Network.OUTPUT_SIZE) * math.sqrt(2 / 128), "b3": torch.zeros(Network.OUTPUT_SIZE), 
         }
         self.grads = { 
-            "dw1": torch.zeros(832, 256), "db1": torch.zeros(256), 
+            "dw1": torch.zeros(Network.INPUT_SIZE, 256), "db1": torch.zeros(256), 
             "dw2": torch.zeros(256, 128), "db2": torch.zeros(128), 
-            "dw3": torch.zeros(128, len(ACTIONS)), "db3": torch.zeros(len(ACTIONS)), 
+            "dw3": torch.zeros(128, Network.OUTPUT_SIZE), "db3": torch.zeros(Network.OUTPUT_SIZE), 
         }
         self.cache = {}
 
         self.m = { 
-            "mw1": torch.zeros(832, 256), "mb1": torch.zeros(256), 
+            "mw1": torch.zeros(Network.INPUT_SIZE, 256), "mb1": torch.zeros(256), 
             "mw2": torch.zeros(256, 128), "mb2": torch.zeros(128), 
-            "mw3": torch.zeros(128, len(ACTIONS)), "mb3": torch.zeros(len(ACTIONS)), 
+            "mw3": torch.zeros(128, Network.OUTPUT_SIZE), "mb3": torch.zeros(Network.OUTPUT_SIZE), 
         }
         self.v = { 
-            "vw1": torch.zeros(832, 256), "vb1": torch.zeros(256), 
+            "vw1": torch.zeros(Network.INPUT_SIZE, 256), "vb1": torch.zeros(256), 
             "vw2": torch.zeros(256, 128), "vb2": torch.zeros(128), 
-            "vw3": torch.zeros(128, len(ACTIONS)), "vb3": torch.zeros(len(ACTIONS)), 
+            "vw3": torch.zeros(128, Network.OUTPUT_SIZE), "vb3": torch.zeros(Network.OUTPUT_SIZE), 
         }
         self.t = 0 
 
     def forward(self, x):
-        x = x.flatten(start_dim=1)                          # (batch_size, 832)
+        x = x.flatten(start_dim=1)                          # (batch_size, 841)
         z1 = x @ self.params["w1"] + self.params["b1"]      # (batch_size, 256)
         a1 = torch.relu(z1)                                 # (batch_size, 256)
         z2 = a1 @ self.params["w2"] + self.params["b2"]     # (batch_size, 128)
@@ -238,7 +241,7 @@ class Network:
 
         da1 = dz2 @ self.params["w2"].T                     # (batch_size, 256)
         dz1 = da1 * (self.cache["z1"] > 0).float()          # (batch_size, 256)
-        self.grads["dw1"] = self.cache["x"].T @ dz1         # (832, 256)
+        self.grads["dw1"] = self.cache["x"].T @ dz1         # (841, 256)
         self.grads["db1"] = torch.sum(dz1, dim=0)           # (256,)
 
     def update(self, lr):        
@@ -268,13 +271,14 @@ def evaluate_model(env, model):
         ram = env.unwrapped.get_ram()
         frames = FrameStack() 
         frames.push(grid.build(ram)) 
+        previous_action = ACTION_BUTTONS[0]
 
         counter = 0 
         max_distance = 0 
         is_end = False
 
         while not is_end:
-            state = frames.build()
+            state = build_state(frames, previous_action)
             
             if random.random() < EPSILON_END: 
                 action_index = random.randrange(len(ACTION_BUTTONS))
@@ -287,6 +291,7 @@ def evaluate_model(env, model):
             observation, reward, terminated, truncated, info = env.step(action)
             ram = env.unwrapped.get_ram()
             frames.push(grid.build(ram))
+            previous_action = action
 
             distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
             counter = 0 if distance > max_distance else counter + 1 
@@ -310,6 +315,12 @@ def calculate_reward(distance, max_distance, is_dead, is_complete):
         REWARD_STEP
     )
 
+def build_state(frames, previous_action): 
+    return torch.cat([ 
+        frames.build().flatten(),                           # (832,)      
+        torch.tensor(previous_action, dtype=torch.float32)  # (9,)
+    ])
+ 
 def train(): 
     # Initialise training folder 
     run_dir = f"runs/{time.strftime('%Y-%m-%d_%H-%M-%S')}"
@@ -348,6 +359,7 @@ def train():
     grid = Grid() 
     frames = FrameStack() 
     frames.push(grid.build(ram))
+    previous_action = ACTION_BUTTONS[0]
 
     # Initialise networks 
     online_network = Network() 
@@ -366,7 +378,7 @@ def train():
 
     for step in tqdm(range(STEPS), desc="Step"): 
         # Select action
-        state = frames.build()
+        state = build_state(frames, previous_action)
         
         if random.random() < epsilon: 
             action_index = random.randrange(len(ACTION_BUTTONS))
@@ -380,7 +392,8 @@ def train():
         observation, reward, terminated, truncated, info = env.step(action)
         ram = env.unwrapped.get_ram()
         frames.push(grid.build(ram))
-        next_state = frames.build()
+        next_state = build_state(frames, action)
+        previous_action = action
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
         counter = 0 if distance > max_distance else counter + 1  
@@ -448,6 +461,7 @@ def train():
             ram = env.unwrapped.get_ram()
             frames.reset() 
             frames.push(grid.build(ram))
+            previous_action = ACTION_BUTTONS[0]
             counter = 0 
             total_reward = 0 
             max_distance = 0
@@ -480,7 +494,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-19_08-21-58/model.pth")
+    model.load("runs/2026-12-19_15-24-51/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
@@ -489,6 +503,7 @@ def play():
     grid = Grid() 
     frames = FrameStack()
     frames.push(grid.build(ram))
+    previous_action = ACTION_BUTTONS[0]
 
     actions = []  
     counter = 0 
@@ -496,7 +511,7 @@ def play():
     is_end = False 
 
     while not is_end: 
-        state = frames.build()
+        state = build_state(frames, previous_action)
         q_values = model.forward(state.unsqueeze(0))
         action = ACTION_BUTTONS[torch.argmax(q_values)]
         actions.append(action) 
@@ -504,6 +519,7 @@ def play():
         observation, reward, terminated, truncated, info = env.step(action) 
         ram = env.unwrapped.get_ram() 
         frames.push(grid.build(ram))
+        previous_action = action
 
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
         counter = 0 if distance > max_distance else counter + 1 
