@@ -40,16 +40,14 @@ ACTIONS = {
     "DOWN":                 [0, 0, 0, 0, 0, 1, 0, 0, 0],
     "UP":                   [0, 0, 0, 0, 1, 0, 0, 0, 0],
 }
-# ACTIONS = {
-#     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
-#     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
-#     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
-#     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
-#     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
-# }
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
 
+# Environment 
+FRAME_SKIP = 4 
+STALL_LIMIT = 300 
+
+# Training loop 
 STEPS = 3000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
@@ -58,20 +56,24 @@ EVAL_EPISODES = 10
 BATCH_SIZE = 32
 BUFFER_SIZE = 200000
 
+# Optimizer
 LEARNING_RATE = 0.0001
 ADAM_BETA1 = 0.9 
 ADAM_BETA2 = 0.999 
 ADAM_EPSILON = 1e-8
 
-GAMMA = 0.99 
+# Exploration
 EPSILON_START = 1.0 
 EPSILON_END = 0.05 
 EPSILON_DECAY_STEPS = 300000
 
+# Rewards
+GAMMA = 0.99 
 REWARD_DEATH = -5 
 REWARD_COMPLETE = 50
 REWARD_STEP = -0.01
 
+# Plotting
 PLOT_WINDOW = 100
 
 class Grid: 
@@ -296,7 +298,7 @@ def evaluate_model(env, model):
             distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
             counter = 0 if distance > max_distance else counter + 1 
 
-            is_stalled = counter > 300 
+            is_stalled = counter > STALL_LIMIT 
             is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
             is_complete = int(ram[0x001D]) == 3 
             is_end = terminated or truncated or is_dead or is_complete or is_stalled
@@ -328,6 +330,8 @@ def train():
 
     # Save configurations
     config = {
+        "frame_skip": FRAME_SKIP, 
+        "stall_limit": STALL_LIMIT,
         "steps": STEPS,
         "warmup": WARMUP,
         "target_sync_steps": TARGET_SYNC_STEPS, 
@@ -336,13 +340,13 @@ def train():
         "batch_size": BATCH_SIZE,
         "buffer_size": BUFFER_SIZE, 
         "learning_rate": LEARNING_RATE, 
-        "adam_beta1": 0.9,
-        "adam_beta2": 0.999,
-        "adam_epsilon": 1e-8,
-        "gamma": GAMMA, 
+        "adam_beta1": ADAM_BETA1,
+        "adam_beta2": ADAM_BETA2,
+        "adam_epsilon": ADAM_EPSILON,
         "epsilon_start": EPSILON_START, 
         "epsilon_end": EPSILON_END, 
         "epsilon_decay_steps": EPSILON_DECAY_STEPS, 
+        "gamma": GAMMA, 
         "reward_death": REWARD_DEATH, 
         "reward_complete": REWARD_COMPLETE, 
         "reward_step": REWARD_STEP, 
@@ -352,7 +356,7 @@ def train():
 
     # Initialise environment
     env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
-    env = MaxAndSkipObservation(env, skip=4)
+    env = MaxAndSkipObservation(env, skip=FRAME_SKIP)
     env.reset()
 
     ram = env.unwrapped.get_ram()
@@ -398,7 +402,7 @@ def train():
         distance = info["xscrollHi"] * 256 + info["xscrollLo"] 
         counter = 0 if distance > max_distance else counter + 1  
 
-        is_stalled = counter > 300 
+        is_stalled = counter > STALL_LIMIT 
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete or is_stalled
@@ -490,11 +494,11 @@ def train():
 def play(): 
     # Initialise environment
     env = retro.make(game=GAME, state=LEVEL, render_mode="rgb_array")
-    env = MaxAndSkipObservation(env, skip=4)
+    env = MaxAndSkipObservation(env, skip=FRAME_SKIP)
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-20_13-37-17/model.pth")
+    model.load("runs/2026-12-22_13-37-17/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
@@ -525,7 +529,7 @@ def play():
         counter = 0 if distance > max_distance else counter + 1 
         max_distance = max(max_distance, distance)
 
-        is_stalled = counter > 300
+        is_stalled = counter > STALL_LIMIT
         is_dead = int(ram[0x000E]) == 0x0B or int(ram[0x000E]) == 0x06
         is_complete = int(ram[0x001D]) == 3 
         is_end = terminated or truncated or is_dead or is_complete or is_stalled
@@ -544,7 +548,7 @@ def play():
 
     viewer = FrameViewer() 
     for action in actions:
-        for _ in range(4): 
+        for _ in range(FRAME_SKIP): 
             observation, reward, terminated, truncated, info = replay_env.step(action) 
 
             frame = replay_env.render()
