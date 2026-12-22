@@ -26,31 +26,31 @@ LEVEL = "Level1-1"
 # ['B', None, 'SELECT', 'START', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'A']
 # Actions copied from COMPLEX_MOVEMENT in gym-super-mario-bros
 # https://github.com/Kautenja/gym-super-mario-bros
-# ACTIONS = {
-#     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
-#     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
-#     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
-#     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
-#     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
-#     "JUMP":                 [0, 0, 0, 0, 0, 0, 0, 0, 1],
-#     "LEFT":                 [0, 0, 0, 0, 0, 0, 1, 0, 0],
-#     "LEFT_JUMP":            [0, 0, 0, 0, 0, 0, 1, 0, 1],
-#     "LEFT_SPRINT":          [1, 0, 0, 0, 0, 0, 1, 0, 0],
-#     "LEFT_JUMP_SPRINT":     [1, 0, 0, 0, 0, 0, 1, 0, 1],
-#     "DOWN":                 [0, 0, 0, 0, 0, 1, 0, 0, 0],
-#     "UP":                   [0, 0, 0, 0, 1, 0, 0, 0, 0],
-# }
 ACTIONS = {
     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
+    "JUMP":                 [0, 0, 0, 0, 0, 0, 0, 0, 1],
+    "LEFT":                 [0, 0, 0, 0, 0, 0, 1, 0, 0],
+    "LEFT_JUMP":            [0, 0, 0, 0, 0, 0, 1, 0, 1],
+    "LEFT_SPRINT":          [1, 0, 0, 0, 0, 0, 1, 0, 0],
+    "LEFT_JUMP_SPRINT":     [1, 0, 0, 0, 0, 0, 1, 0, 1],
+    "DOWN":                 [0, 0, 0, 0, 0, 1, 0, 0, 0],
+    "UP":                   [0, 0, 0, 0, 1, 0, 0, 0, 0],
 }
+# ACTIONS = {
+#     "NONE":                 [0, 0, 0, 0, 0, 0, 0, 0, 0],
+#     "RIGHT":                [0, 0, 0, 0, 0, 0, 0, 1, 0],
+#     "RIGHT_JUMP":           [0, 0, 0, 0, 0, 0, 0, 1, 1],
+#     "RIGHT_SPRINT":         [1, 0, 0, 0, 0, 0, 0, 1, 0],
+#     "RIGHT_JUMP_SPRINT":    [1, 0, 0, 0, 0, 0, 0, 1, 1],
+# }
 ACTION_BUTTONS = list(ACTIONS.values())
 ACTION_NAMES = list(ACTIONS.keys())
 
-STEPS = 1000000
+STEPS = 3000000
 WARMUP = 10000 
 TARGET_SYNC_STEPS = 10000
 EVAL_STEPS = 50000
@@ -66,7 +66,7 @@ ADAM_EPSILON = 1e-8
 GAMMA = 0.99 
 EPSILON_START = 1.0 
 EPSILON_END = 0.05 
-EPSILON_DECAY_STEPS = 100000
+EPSILON_DECAY_STEPS = 300000
 
 REWARD_DEATH = -5 
 REWARD_COMPLETE = 50
@@ -494,7 +494,7 @@ def play():
     env.reset()
 
     model = Network() 
-    model.load("runs/2026-12-19_15-24-51/model.pth")
+    model.load("runs/2026-12-20_13-37-17/model.pth")
 
     # Main loop
     start_time = time.perf_counter()
